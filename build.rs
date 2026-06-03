@@ -145,32 +145,41 @@ fn generate_bindings() -> Result<(), Box<dyn Error>> {
         .header("src/wrapper.h")
         .clang_arg(format!("-I{}", CBL_INCLUDE_DIR));
 
-    // Fix cross-compilation from MacOS to Android targets.
-    // The following clang_arg calls prevent bindgen from trying to include
-    // MacOS standards headers and returning an error when trying to generate bindings.
-    // Basically, we specifiy NDK sysroot and usr/include dirs depending on the target arch.
-    //
-    // Sample of errors:
-    //
-    // /Applications/Xcode.app/.../Developer/SDKs/MacOSX10.15.sdk/usr/include/sys/cdefs.h:807:2: error: Unsupported architecture
-    // /Applications/Xcode.app/.../Developer/SDKs/MacOSX10.15.sdk/usr/include/machine/_types.h:34:2: error: architecture not supported
+    // Fix cross-compilation to Android targets from any host (macOS, Windows,
+    // Linux). The clang_arg calls point bindgen at the NDK sysroot and the
+    // arch-specific usr/include so it doesn't fall back to the host's standard
+    // headers (which fail with "Unsupported architecture").
     // FTR: https://github.com/rust-lang/rust-bindgen/issues/1780
-    if is_host(OperatingSystem::MacOs)? && is_target(OperatingSystem::Android)? {
-        let ndk_sysroot = format!(
-            "{}/toolchains/llvm/prebuilt/darwin-x86_64/sysroot",
-            env::var("NDK_HOME")?,
-        );
-        let target_triplet =
-            if env::var("CARGO_CFG_TARGET_ARCH").expect("Can't read target arch value!") == "arm" {
-                "arm-linux-androideabi"
-            } else {
-                "aarch64-linux-android"
-            };
+    if is_target(OperatingSystem::Android)? {
+        // NDK prebuilt toolchains live under a host-tagged directory.
+        let host_tag = if is_host(OperatingSystem::Windows)? {
+            "windows-x86_64"
+        } else if is_host(OperatingSystem::MacOs)? {
+            "darwin-x86_64"
+        } else {
+            "linux-x86_64"
+        };
+        let ndk_home = env::var("NDK_HOME")
+            .or_else(|_| env::var("ANDROID_NDK_HOME"))
+            .expect("Set NDK_HOME (or ANDROID_NDK_HOME) to your Android NDK to build for Android");
+        let ndk_sysroot = format!("{ndk_home}/toolchains/llvm/prebuilt/{host_tag}/sysroot");
+        // Header include dir is keyed by the canonical Android triple, which is
+        // not always the Rust target triple (e.g. armv7 → arm-linux-androideabi).
+        let target_triplet = match env::var("CARGO_CFG_TARGET_ARCH")
+            .expect("Can't read target arch value!")
+            .as_str()
+        {
+            "arm" => "arm-linux-androideabi",
+            "aarch64" => "aarch64-linux-android",
+            "x86" => "i686-linux-android",
+            "x86_64" => "x86_64-linux-android",
+            other => panic!("Unsupported android arch: {other}"),
+        };
         bindings = bindings
-            .clang_arg(format!("--sysroot={}", ndk_sysroot))
-            .clang_arg(format!("-I{}/usr/include", ndk_sysroot))
-            .clang_arg(format!("-I{}/usr/include/{}", ndk_sysroot, target_triplet))
-            .clang_arg(format!("--target={}", target_triplet));
+            .clang_arg(format!("--sysroot={ndk_sysroot}"))
+            .clang_arg(format!("-I{ndk_sysroot}/usr/include"))
+            .clang_arg(format!("-I{ndk_sysroot}/usr/include/{target_triplet}"))
+            .clang_arg(format!("--target={target_triplet}"));
     }
 
     // Cross compiling from Mac to Windows
@@ -217,6 +226,18 @@ fn generate_bindings() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Map the Rust `TARGET` triple to the on-disk `libcblite_*/lib/<dir>` name.
+/// All Android ABIs match their Rust triple except 32-bit ARM: Rust calls it
+/// `armv7-linux-androideabi` while the prebuilt libs ship under the canonical
+/// `arm-linux-androideabi`. Everything else is passed through unchanged.
+fn cbl_lib_dir_name(target: &str) -> String {
+    if target == "armv7-linux-androideabi" {
+        "arm-linux-androideabi".to_string()
+    } else {
+        target.to_string()
+    }
+}
+
 fn configure_rustc() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=src/wrapper.h");
     println!("cargo:rerun-if-changed={}", CBL_INCLUDE_DIR);
@@ -255,7 +276,7 @@ fn configure_rustc() -> Result<(), Box<dyn Error>> {
             "cargo:rustc-link-search={}/{}/{}",
             env!("CARGO_MANIFEST_DIR"),
             CBL_LIB_DIR,
-            target_dir
+            cbl_lib_dir_name(&target_dir)
         );
     }
     Ok(())
@@ -272,7 +293,7 @@ pub fn copy_lib() -> Result<(), Box<dyn Error>> {
         } else if target_os == "macos" {
             "macos".to_string()
         } else {
-            env::var("TARGET").unwrap()
+            cbl_lib_dir_name(&env::var("TARGET").unwrap())
         }
     ));
     let dest_path = PathBuf::from(format!("{}/", env::var("OUT_DIR")?));

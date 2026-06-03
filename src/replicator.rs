@@ -820,18 +820,34 @@ impl Replicator {
                     .map_or(slice::NULL_SLICE, |c| slice::from_bytes(c).get_ref()),
                 channels: config.channels.get_ref(),
                 documentIDs: config.document_ids.get_ref(),
-                pushFilter: context
-                    .push_filter
-                    .as_ref()
-                    .and(Some(c_replication_push_filter)),
-                pullFilter: context
-                    .pull_filter
-                    .as_ref()
-                    .and(Some(c_replication_pull_filter)),
-                conflictResolver: context
-                    .conflict_resolver
-                    .as_ref()
-                    .and(Some(c_replication_conflict_resolver)),
+                // CBL forbids top-level filters/conflict-resolver when `collections`
+                // is set — they must be configured per CBLReplicationCollection. The
+                // closures still live on the shared context, where the per-collection
+                // C callbacks dispatch to them.
+                pushFilter: if config.collections.is_some() {
+                    None
+                } else {
+                    context
+                        .push_filter
+                        .as_ref()
+                        .and(Some(c_replication_push_filter))
+                },
+                pullFilter: if config.collections.is_some() {
+                    None
+                } else {
+                    context
+                        .pull_filter
+                        .as_ref()
+                        .and(Some(c_replication_pull_filter))
+                },
+                conflictResolver: if config.collections.is_some() {
+                    None
+                } else {
+                    context
+                        .conflict_resolver
+                        .as_ref()
+                        .and(Some(c_replication_conflict_resolver))
+                },
                 #[cfg(feature = "enterprise")]
                 propertyEncryptor: context
                     .default_collection_property_encryptor

@@ -49,6 +49,8 @@ pub mod query;
 pub mod replicator;
 pub mod scope;
 pub mod slice;
+#[cfg(feature = "enterprise")]
+pub mod listener;
 
 mod c_api;
 
@@ -70,6 +72,8 @@ pub use fleece::*;
 pub use fleece_mutable::*;
 pub use query::*;
 pub use replicator::*;
+#[cfg(feature = "enterprise")]
+pub use listener::*;
 
 //////// TOP-LEVEL TYPES:
 
